@@ -13,16 +13,23 @@ import threading
 from pathlib import Path
 from datetime import datetime
 from openai import OpenAI
+from tqdm import tqdm
 
-# Try to import tqdm for progress bars
+# Try to import rich
 try:
-    from tqdm import tqdm
+    from rich.live import Live
+    from rich.table import Table
+    from rich.layout import Layout
+    from rich.panel import Panel
+    from rich.console import Console
+    from rich import box
+    from rich.text import Text
+    from rich.progress import track
+    HAS_RICH = True
 except ImportError:
-    # Fallback to a simple iterator if tqdm is not installed
-    def tqdm(iterable, *args, **kwargs):
-        return iterable
-    # Mock tqdm.write for fallback
-    tqdm.write = print
+    HAS_RICH = False
+    # Fallback/Error handling handled in main logic
+
 
 # --- CONFIGURATION & LOGGING ---
 logging.basicConfig(
@@ -225,7 +232,9 @@ def get_ai_filename(client, video_path, parent_folder, config, is_feature):
             "1. Feature Film -> '[Title] - [Year]'\n"
             "   (Only if context says it is a MAIN FEATURE)\n"
             "2. Extras -> '[Simple Descriptive Title]'\n"
-            "   (Context says it is an EXTRA. Do NOT use prefixes like 'Film - ', 'BTS - ')\n"
+            "   (Context says it is an EXTRA. STRICTLY FORBIDDEN to include the Movie Title or Parent Folder Name as a prefix.\n"
+            "    BAD: 'The Matrix - Deleted Scene', 'Matrix BTS'.\n"
+            "    GOOD: 'Deleted Scene - Neo Wakes Up', 'Behind the Scenes - Bullet Time'.)\n"
             "3. Output ONLY the clean filename ending in .mkv."
         )
 
@@ -300,24 +309,39 @@ def safe_filename(name):
 
 # --- CORE LOGIC ---
 
-def process_single_file(file_path, config, client):
+def process_single_file(file_path, config, client, worker_id, status_callback, stop_event):
     """
-    Processes a single file: duration check, clip generation, API call.
-    Returns: (original_path_str, new_full_path_str, usage_tokens, cost, logs)
+    Processes a single file with cancellation support and live status updates.
     """
     logs = []
     
+    # Helper to check cancellation
+    def check_cancel():
+        if stop_event.is_set():
+            raise KeyboardInterrupt("Cancelled by user")
+
+    # Update status helper
+    def set_status(msg):
+        if status_callback:
+            status_callback(worker_id, file_path.parent.name, file_path.name, msg)
+
     # Setup thread-local temp file
     thread_id = threading.get_ident()
     temp_preview = f"temp_preview_{thread_id}.mp4"
     
     try:
+        set_status("Starting...")
+        check_cancel()
+
         parent_folder = file_path.parent.name
         logs.append(f"\n📂 Processing: [{parent_folder}] {file_path.name}")
         
+        set_status("Checking duration...")
         duration = get_video_duration(str(file_path))
         logs.append(f"   ⏱️  Duration: {duration:.1f}s")
         
+        check_cancel()
+
         is_feature = duration > (config.min_movie_length * 60)
         logs.append(f"   ⚖️  Class: {'FEATURE (Keep in Root)' if is_feature else 'EXTRA (Move to extras/)'}")
 
@@ -326,6 +350,7 @@ def process_single_file(file_path, config, client):
             match = re.search(r'\s\(\d{4}\)', file_path.stem)
             if match:
                 logs.append("   ✅ Already correctly named. Skipping.")
+                set_status("Skipped (Already Named)")
                 return None, None, 0, 0.0, logs
 
         renamed_path = None
@@ -334,6 +359,7 @@ def process_single_file(file_path, config, client):
         tokens = 0
 
         if is_feature:
+            set_status("Processing Feature...")
             logs.append("   📂 Using Folder Name for Main Feature...")
             new_name = parent_folder
             clean_name = safe_filename(new_name)
@@ -353,13 +379,27 @@ def process_single_file(file_path, config, client):
 
             logs.append(f"   💡 Suggestion: {new_full_path}")
             renamed_path = str(new_full_path)
+            set_status("Done (Feature)")
         
         else:
             # Extras -> Ask AI
+            check_cancel()
+            set_status("Generating Clip...")
+            
+            # We pass down check_cancel logic roughly by checking before long ops?
+            # create_summary_clip uses generic subprocess, hard to interrupt cleanly without process kill
+            # but we check before we start it.
             if create_summary_clip(str(file_path), temp_preview, duration, config.duration):
+                check_cancel()
+                
+                set_status("Asking AI...")
                 logs.append("   🤖 Asking AI...")
+                # Similar here, network call might block, but we check right before
                 new_name, usage_obj, cost_val = get_ai_filename(client, temp_preview, parent_folder, config, is_feature)
                 
+                check_cancel()
+                set_status("Processing Response...")
+
                 cost = cost_val
                 if usage_obj:
                     tokens = usage_obj.total_tokens
@@ -393,18 +433,25 @@ def process_single_file(file_path, config, client):
 
                     logs.append(f"   💡 Suggestion: {new_full_path}")
                     renamed_path = str(new_full_path)
+                    set_status("Done (AI)")
                 else:
                     logs.append("   ❓ AI returned no result.")
+                    set_status("Failed (No Result)")
         
         return str(file_path), renamed_path, tokens, cost, logs
         
+    except KeyboardInterrupt:
+        set_status("Cancelled")
+        return None, None, 0, 0.0, logs
     except Exception as e:
         logs.append(f"   ❌ Error processing file: {e}")
+        set_status("Error")
         return None, None, 0, 0.0, logs
     finally:
         if os.path.exists(temp_preview):
             try: os.remove(temp_preview)
             except: pass
+
 
 def run_analysis_logic(config):
     setup_logger(config.verbose)
@@ -433,19 +480,28 @@ def run_analysis_logic(config):
         filename = f"{safe_model}, {safe_target_name} - {timestamp}.json"
         output_json = str(json_dir / filename)
 
-    logger.info(f"--- 🎬 Smart Rename Analysis ---")
-    logger.info(f"Directory: {target_dir}")
-    logger.info(f"Model: {config.model}")
-    logger.info(f"Heuristics: Films > {config.min_movie_length} mins")
-    logger.info(f"Limit: {config.limit if config.limit > 0 else 'All'} folders")
-    logger.info(f"Workers: {config.workers}")
+    if HAS_RICH:
+        console = Console()
+        dashboard = AnalysisDashboard(
+            config.workers, 
+            str(target_dir), 
+            config.model
+        )
+    else:
+        # Fallback logging
+        logger.info(f"--- 🎬 Smart Rename Analysis ---")
+        logger.info(f"Directory: {target_dir}")
+        logger.info(f"Heuristics: Films > {config.min_movie_length} mins")
+        logger.info(f"Workers: {config.workers}")
 
     files_to_process = []
     skipped_count = 0
     skip_regex = re.compile(config.skip_pattern)
     folders_processed = 0
 
-    logger.info("🔍 Scanning directory...")
+    if not HAS_RICH:
+        logger.info("🔍 Scanning directory...")
+    # ... scan logic ...
     # Using walk logic with Limit
     files_to_process = []
     primary_roots = [] # Track unique "film folders"
@@ -494,35 +550,73 @@ def run_analysis_logic(config):
                 
             files_to_process.extend(current_files)
 
-    logger.info(f"📝 Found {len(files_to_process)} videos in {folders_processed} film folders (Skipped {skipped_count})")
+    if HAS_RICH and dashboard:
+        dashboard.total_files = len(files_to_process)
+        console.print(f"[bold]📝 Found {len(files_to_process)} videos in {folders_processed} film folders (Skipped {skipped_count})[/bold]")
+    else:
+        logger.info(f"📝 Found {len(files_to_process)} videos in {folders_processed} film folders (Skipped {skipped_count})")
     
     renames = {}
     total_tokens = 0
     total_cost = 0.0
 
+    stop_event = threading.Event()
+
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=config.workers) as executor:
-            # Map files to futures
-            futures = {executor.submit(process_single_file, fp, config, client): fp for fp in files_to_process}
             
-            for future in tqdm(concurrent.futures.as_completed(futures), total=len(files_to_process), desc="Processing", unit="video"):
-                try:
-                    orig_path, new_path, tokens, cost, logs = future.result()
-                    
-                    # Print buffered logs safely
-                    if logs:
-                        for log_line in logs:
-                            tqdm.write(log_line)
-                    
-                    if orig_path and new_path:
-                        renames[orig_path] = new_path
-                        total_tokens += tokens
-                        total_cost += cost
+            # Use Live Context if Rich is available
+            with Live(dashboard.generate_layout() if HAS_RICH else None, refresh_per_second=4, screen=True) as live:
+            
+                # Map files to futures
+                futures = {}
+                for i, fp in enumerate(files_to_process):
+                    worker_id = i % config.workers
+                    futures[executor.submit(process_single_file, fp, config, client, worker_id, dashboard.update_worker if HAS_RICH else None, stop_event)] = fp
+                
+                # If no Rich, fallback to tqdm
+                iterable = concurrent.futures.as_completed(futures)
+                if not HAS_RICH:
+                    iterable = tqdm(iterable, total=len(files_to_process), desc="Processing", unit="video")
+                
+                for future in iterable:
+                    if stop_event.is_set(): break
+                    try:
+                        orig_path, new_path, tokens, cost, logs = future.result()
                         
-                except Exception as e:
-                    tqdm.write(f"❌ Exception in worker: {e}")
+                        # Print logs if not Rich (Rich hides specific logs to keep clean UI, or we could add log panel)
+                        if not HAS_RICH and logs:
+                             for log_line in logs:
+                                tqdm.write(log_line)
+                        
+                        if orig_path and new_path:
+                            renames[orig_path] = new_path
+                            total_tokens += tokens
+                            total_cost += cost
+                            if HAS_RICH:
+                                dashboard.add_result(orig_path, new_path, cost, tokens)
+                                live.update(dashboard.generate_layout())
+                        elif HAS_RICH and orig_path:
+                             # Track failures/skips
+                             dashboard.add_result(orig_path, None, 0, 0)
+                             live.update(dashboard.generate_layout())
+
+                    except KeyboardInterrupt:
+                        stop_event.set()
+                        if HAS_RICH: 
+                             # We can't really print inside live easily without breaking layout usually, 
+                             # but we can update status
+                             pass 
+                        else:
+                             tqdm.write("\n🛑 Interrupted!")
+                        break
+
+                    except Exception as e:
+                        if not HAS_RICH:
+                            tqdm.write(f"❌ Exception in worker: {e}")
 
     except KeyboardInterrupt:
+        stop_event.set()
         logger.warning("\n🛑 Interrupted by user. Saving progress...")
 
     finally:
@@ -530,10 +624,19 @@ def run_analysis_logic(config):
             try:
                 with open(output_json, 'w') as f:
                     json.dump(renames, f, indent=4)
-                logger.info(f"\n💾 Saved {len(renames)} suggestions to: {output_json}")
-                logger.info(f"📊 Total Stats: {total_tokens} tokens, ${total_cost:.4f} est. cost")
+                
+                if HAS_RICH:
+                    console.print(f"\n[bold green]💾 Saved {len(renames)} suggestions to: {output_json}[/bold green]")
+                    console.print(f"📊 Total Stats: {total_tokens} tokens, ${total_cost:.4f} est. cost")
+                else:
+                    logger.info(f"\n💾 Saved {len(renames)} suggestions to: {output_json}")
+                    logger.info(f"📊 Total Stats: {total_tokens} tokens, ${total_cost:.4f} est. cost")
+                    
                 if config.limit > 0:
-                    logger.info(f"⚠️  Note: Stopped after {config.limit} folders per --limit settings.")
+                     msg = f"⚠️  Note: Stopped after {config.limit} folders per --limit settings."
+                     if HAS_RICH: console.print(f"[yellow]{msg}[/yellow]")
+                     else: logger.info(msg)
+                     
             except Exception as e:
                 logger.error(f"❌ Failed to save JSON: {e}")
         else:
@@ -555,7 +658,13 @@ def run_apply_logic(json_path):
     logger.info(f"🔢 Total items: {len(renames)}")
     
     success_count = 0
-    for original, new in tqdm(renames.items(), desc="Renaming", unit="file"):
+    items = renames.items()
+    if HAS_RICH:
+        iterator = track(items, description="Renaming...", total=len(items))
+    else:
+        iterator = tqdm(items, desc="Renaming", unit="file")
+
+    for original, new in iterator:
         orig_path = Path(original)
         new_path = Path(new)
         
@@ -571,6 +680,152 @@ def run_apply_logic(json_path):
             logger.error(f"❌ Rename failed for {orig_path.name}: {e}")
             
     logger.info(f"\n🎉 Done! Successfully renamed {success_count}/{len(renames)} files.")
+
+
+class AnalysisDashboard:
+    def __init__(self, num_workers, directory, model):
+        self.num_workers = num_workers
+        self.directory = directory
+        self.model = model
+        self.start_time = time.time()
+        
+        # State
+        self.worker_status = {i: "Idle" for i in range(num_workers)}
+        self.worker_file = {i: "-" for i in range(num_workers)}
+        self.worker_parent = {i: "-" for i in range(num_workers)}
+        self.history = [] # list of (old_name, new_name, cost)
+        self.total_tokens = 0
+        self.total_cost = 0.0
+        self.completed_count = 0
+        self.total_files = 0
+        
+        self.lock = threading.Lock()
+
+    def update_worker(self, worker_id, parent, filename, status):
+        with self.lock:
+            self.worker_parent[worker_id] = parent
+            self.worker_file[worker_id] = filename
+            self.worker_status[worker_id] = status
+
+    def add_result(self, old, new, cost, tokens):
+        with self.lock:
+            self.completed_count += 1
+            self.total_cost += cost
+            self.total_tokens += tokens
+            
+            # Shorten names for table
+            parent_name = Path(old).parent.name
+            old_short = Path(old).name
+            if new:
+                new_short = Path(new).name
+                self.history.insert(0, (parent_name, old_short, new_short, cost))
+            else:
+                self.history.insert(0, (parent_name, old_short, "[Skipped/Error]", 0.0))
+            
+            # Keep history valid size
+            if len(self.history) > 8:
+                self.history.pop()
+
+    def generate_layout(self):
+        layout = Layout()
+        layout.split_column(
+            Layout(name="header", size=3),
+            Layout(name="workers", size=self.num_workers + 4),
+            Layout(name="history", ratio=1),
+            Layout(name="footer", size=3)
+        )
+        
+        # Header
+        elapsed = time.time() - self.start_time
+        layout["header"].update(
+            Panel(
+                f"📂 {self.directory} | 🧠 {self.model} | ⏱️  {elapsed:.1f}s | 🛑 Limit: {self.total_files}",
+                title="🎬 Smart Rename Analysis",
+                style="bold white on blue"
+            )
+        )
+        
+        # Workers Table
+        table = Table(box=box.SIMPLE)
+        table.add_column("ID", width=4, style="cyan")
+        table.add_column("Parent Folder", style="magenta", ratio=1)
+        table.add_column("File", ratio=1)
+        table.add_column("Status", width=20, style="yellow")
+        
+        for i in range(self.num_workers):
+            table.add_row(f"#{i}", self.worker_parent[i], self.worker_file[i], self.worker_status[i])
+            
+        layout["workers"].update(
+            Panel(table, title="👷 Workers", border_style="cyan")
+        )
+        
+        # History Table
+        h_table = Table(box=box.SIMPLE_HEAD)
+        h_table.add_column("Parent", style="magenta")
+        h_table.add_column("Original", ratio=1, style="dim")
+        h_table.add_column("Suggestion", ratio=1, style="green")
+        h_table.add_column("Cost", width=10, justify="right")
+        
+        for parent, old, new, cost in self.history:
+            c_str = f"${cost:.4f}" if cost > 0 else "-"
+            h_table.add_row(parent, old, new, c_str)
+            
+        layout["history"].update(
+            Panel(h_table, title=f"📜 History (Last {len(self.history)})", border_style="green")
+        )
+        
+        # Footer
+        layout["footer"].update(
+             Panel(
+                f"✅ Completed: {self.completed_count}/{self.total_files} | 💰 Cost: ${self.total_cost:.4f} | 📊 Tokens: {self.total_tokens}",
+                style="bold white on black"
+            )
+        )
+        
+        return layout
+
+def select_json_file():
+    """
+    Shows a menu to select recent JSON files for applying.
+    """
+    if not HAS_RICH:
+        return prompt_string("Enter path to JSON file")
+        
+    json_dir = Path("jsons")
+    if not json_dir.exists():
+        return prompt_string("Enter path to JSON file")
+        
+    files = sorted(json_dir.glob("*.json"), key=os.path.getmtime, reverse=True)
+    if not files:
+        print("No JSON files found in jsons/.")
+        return prompt_string("Enter path to JSON file")
+    
+    console = Console()
+    table = Table(title="📂 Recent Rename Configurations")
+    table.add_column("#", style="cyan", width=4)
+    table.add_column("Date", style="dim")
+    table.add_column("Filename", style="yellow")
+    table.add_column("Size", justify="right")
+
+    to_show = files[:10]
+    for idx, f in enumerate(to_show):
+        dt = datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        size = f"{f.stat().st_size / 1024:.1f} KB"
+        table.add_row(str(idx+1), dt, f.name, size)
+        
+    console.print(table)
+    console.print("[dim]Enter number to select, or paste full path. 'c' to cancel.[/dim]")
+    
+    val = input("Selection > ").strip()
+    if val.lower() == 'c': return None
+    
+    if val.isdigit():
+        idx = int(val) - 1
+        if 0 <= idx < len(to_show):
+            return str(to_show[idx])
+    
+    # Otherwise treat as path
+    return val.strip('"')
 
 # --- TUI ---
 
@@ -640,12 +895,13 @@ def interactive_loop(config):
             input("\n✅ Analysis Complete. Press Enter to return to menu...")
             
         elif choice == '5':
-            path = input("Enter path to JSON file: ").strip().strip('"')
-            if os.path.exists(path):
+            path = select_json_file()
+            if path and os.path.exists(path):
                 run_apply_logic(path)
                 input("\n✅ Done. Press Enter...")
             else:
-                input("❌ File not found. Press Enter...")
+                if path is not None: # Not cancelled
+                    input("❌ File not found. Press Enter...")
                 
         elif choice == 'q':
             print("Bye!")
