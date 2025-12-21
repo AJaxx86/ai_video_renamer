@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,8 +10,11 @@
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap"
+        rel="stylesheet">
 </head>
+
 <body>
     <div id="app" v-cloak>
         <header class="app-header">
@@ -18,8 +22,10 @@
                 <span class="icon">🎬</span> AI Video Renamer
             </div>
             <div class="header-controls">
-                <button @click="currentView = 'dashboard'" :class="{ active: currentView === 'dashboard' }">Dashboard</button>
-                <button @click="currentView = 'settings'" :class="{ active: currentView === 'settings' }">Settings</button>
+                <button @click="currentView = 'dashboard'"
+                    :class="{ active: currentView === 'dashboard' }">Dashboard</button>
+                <button @click="currentView = 'settings'"
+                    :class="{ active: currentView === 'settings' }">Settings</button>
             </div>
         </header>
 
@@ -29,9 +35,14 @@
                 <div class="card">
                     <h2>Configuration</h2>
                     <div class="form-group">
-                        <label>Target Directory</label>
-                        <input type="text" v-model="config.directory" placeholder="/mnt/movies">
-                        <small>Path inside the container (e.g. /data/media)</small>
+                        <label>Limbo Folder (Source)</label>
+                        <input type="text" v-model="config.directory" placeholder="/mnt/downloads/limbo">
+                        <small>Path to scan for videos.</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Films Folder (Features Destination)</label>
+                        <input type="text" v-model="config.features_dir" placeholder="/mnt/media/movies">
+                        <small>Optional. Features will be moved here.</small>
                     </div>
                     <div class="form-group">
                         <label>OpenRouter API Key</label>
@@ -79,7 +90,8 @@
                                 <div class="progress-bar">
                                     <div class="fill" :style="{ width: scanStatus.formatted_progress }"></div>
                                 </div>
-                                {{ scanStatus.formatted_progress }} ({{ scanStatus.processed_files }} / {{ scanStatus.total_files || '?' }})
+                                {{ scanStatus.formatted_progress }} ({{ scanStatus.processed_files }} / {{
+                                scanStatus.total_files || '?' }})
                             </span>
                         </div>
                         <div class="stat">
@@ -88,7 +100,8 @@
                         </div>
                     </div>
                     <div class="status-actions">
-                        <button v-if="!scanStatus.is_scanning" class="btn-primary" @click="startScan">Start Scan</button>
+                        <button v-if="!scanStatus.is_scanning" class="btn-primary" @click="startScan">Start
+                            Scan</button>
                         <button v-else class="btn-danger" @click="stopScan">Stop Scan</button>
                     </div>
                 </div>
@@ -98,7 +111,8 @@
                     <div class="results-header">
                         <h3>Scan Results</h3>
                         <div class="batch-actions" v-if="results.length > 0">
-                            <button @click="applySelected" class="btn-success" :disabled="selectedCount === 0 || applying">
+                            <button @click="applySelected" class="btn-success"
+                                :disabled="selectedCount === 0 || applying">
                                 {{ applying ? 'Applying...' : `Apply Selected (${selectedCount})` }}
                             </button>
                         </div>
@@ -108,7 +122,8 @@
                         <table>
                             <thead>
                                 <tr>
-                                    <th width="40"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th>
+                                    <th width="40"><input type="checkbox" @change="toggleAll" :checked="allSelected">
+                                    </th>
                                     <th>Parent Folder</th>
                                     <th>Original File</th>
                                     <th>New Filename (Suggestion)</th>
@@ -118,12 +133,14 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="item in results" :key="item.original_path" :class="{ 'status-applied': item.applied }">
+                                <tr v-for="item in results" :key="item.original_path"
+                                    :class="{ 'status-applied': item.applied }">
                                     <td>
                                         <input type="checkbox" v-model="item.selected" :disabled="item.applied">
                                     </td>
                                     <td class="folder">{{ item.parent_folder }}</td>
-                                    <td class="file-orig" :title="item.original_filename">{{ item.original_filename }}</td>
+                                    <td class="file-orig" :title="item.original_filename">{{ item.original_filename }}
+                                    </td>
                                     <td class="file-new">
                                         <span v-if="item.new_filename">{{ item.new_filename }}</span>
                                         <span v-else class="text-muted">-</span>
@@ -151,15 +168,16 @@
                 </div>
             </section>
         </main>
-        
+
         <!-- TOAST / NOTIFICATIONS -->
         <div class="toast-container">
-             <div v-for="toast in toasts" :key="toast.id" class="toast" :class="toast.type">
+            <div v-for="toast in toasts" :key="toast.id" class="toast" :class="toast.type">
                 {{ toast.message }}
-             </div>
+            </div>
         </div>
     </div>
 
     <script src="/static/js/app.js"></script>
 </body>
+
 </html>

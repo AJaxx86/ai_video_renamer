@@ -10,7 +10,8 @@ createApp({
                 model: '',
                 min_movie_length: 60,
                 limit: 0,
-                workers: 3
+                workers: 3,
+                features_dir: ''
             },
             saving: false,
             scanStatus: {

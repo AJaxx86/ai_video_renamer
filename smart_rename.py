@@ -59,6 +59,7 @@ class AppConfig:
         self.verbose = False
         self.output_path = None
         self.apply_path = None
+        self.features_dir = None # Destination for features
         self.workers = 3  # Default to 3 workers
         
         self.config_file = Path(__file__).parent / "config.json"
@@ -87,6 +88,7 @@ class AppConfig:
                     if "prompt_mode" in data: self.prompt_mode = data["prompt_mode"]
                     if "skip_pattern" in data: self.skip_pattern = data["skip_pattern"]
                     if "workers" in data: self.workers = data["workers"]
+                    if "features_dir" in data: self.features_dir = data["features_dir"]
             except Exception as e:
                 logger.error(f"⚠️ Failed to load config: {e}")
 
@@ -101,7 +103,8 @@ class AppConfig:
                 "duration": self.duration,
                 "prompt_mode": self.prompt_mode,
                 "skip_pattern": self.skip_pattern,
-                "workers": self.workers
+                "workers": self.workers,
+                "features_dir": self.features_dir
             }
             with open(self.config_file, 'w') as f:
                 json.dump(data, f, indent=4)
@@ -419,7 +422,18 @@ def process_single_file(file_path, config, client, worker_id, status_callback, s
             if not clean_name.lower().endswith(file_path.suffix.lower()):
                 clean_name += file_path.suffix
             
-            new_full_path = file_path.parent / clean_name
+            # Determine destination root
+            if config.features_dir and os.path.exists(config.features_dir):
+                target_root = Path(config.features_dir)
+                # Structure: [Features]/[MovieName]/[MovieName].mkv
+                # Ensure parent folder exists
+                dest_folder = target_root / safe_filename(new_name)
+                # dest_folder.mkdir(parents=True, exist_ok=True) # created at apply time or suggestion time?
+                # Suggestion time we just form path. Apply time we mkdir.
+                new_full_path = dest_folder / clean_name
+            else:
+                # In-place (Limbo)
+                new_full_path = file_path.parent / clean_name
             
             # Collision
             if new_full_path.exists() and new_full_path != file_path:
@@ -427,8 +441,8 @@ def process_single_file(file_path, config, client, worker_id, status_callback, s
                 base = new_full_path.stem
                 ext = new_full_path.suffix
                 while new_full_path.exists():
-                    new_full_path = new_full_path.parent / f"{base} ({counter}){ext}"
-                    counter += 1
+                     new_full_path = new_full_path.parent / f"{base} ({counter}){ext}"
+                     counter += 1
 
             logs.append(f"   💡 Suggestion: {new_full_path}")
             renamed_path = str(new_full_path)

@@ -1,6 +1,6 @@
 {
-    "directory": "H:\\Videos\\MKV",
-    "api_key": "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",
+    "directory": "/data/media",
+    "api_key": "",
     "model": "google/gemini-3-flash-preview",
     "min_movie_length": 60,
     "limit": 0,

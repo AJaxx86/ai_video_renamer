@@ -49,6 +49,7 @@ class ConfigUpdate(BaseModel):
     min_movie_length: Optional[int]
     limit: Optional[int]
     workers: Optional[int]
+    features_dir: Optional[str]
 
 class ScanStatus(BaseModel):
     is_scanning: bool
@@ -104,6 +105,7 @@ class ScanManager:
         if data.min_movie_length is not None: self.config.min_movie_length = data.min_movie_length
         if data.limit is not None: self.config.limit = data.limit
         if data.workers is not None: self.config.workers = data.workers
+        if data.features_dir is not None: self.config.features_dir = data.features_dir
         
         self.config.save()
         logger.info("Config updated and saved.")
@@ -346,7 +348,8 @@ def get_config():
         "model": c.model,
         "min_movie_length": c.min_movie_length,
         "limit": c.limit,
-        "workers": c.workers
+        "workers": c.workers,
+        "features_dir": c.features_dir
     }
 
 @app.post("/api/config")
