@@ -215,7 +215,7 @@ def create_summary_clip(input_path, output_path, duration, clip_duration):
         except:
             return False
 
-def get_ai_filename(client, video_path, parent_folder, config, is_feature):
+def get_ai_filename(client, video_path, parent_folder, config, is_feature, retry_context=None):
     """Encodes video and asks Gemini for a filename."""
     try:
         with open(video_path, "rb") as video_file:
@@ -237,6 +237,9 @@ def get_ai_filename(client, video_path, parent_folder, config, is_feature):
             "    GOOD: 'Deleted Scene - Neo Wakes Up', 'Behind the Scenes - Bullet Time'.)\n"
             "3. Output ONLY the clean filename ending in .mkv."
         )
+
+        if retry_context:
+            prompt += f"\n\nIMPORTANT RETRY CONTEXT: {retry_context}\nPretend the previous name was rejected. Do not use it again."
 
         # Use with_raw_response to access headers (metrics) and raw body
         response = client.chat.completions.with_raw_response.create(
@@ -306,6 +309,56 @@ def get_ai_filename(client, video_path, parent_folder, config, is_feature):
 
 def safe_filename(name):
     return "".join(x for x in name if x.isalnum() or x in " -_().")
+
+def move_file_to_library(source_path, dest_root, is_feature):
+    """
+    Moves the processed file/folder to the library root.
+    If is_feature, tries to move the parent folder if it only contains the video and artifacts.
+    """
+    source_path = Path(source_path)
+    dest_root = Path(dest_root)
+    
+    if not dest_root.exists():
+        os.makedirs(dest_root, exist_ok=True)
+        
+    try:
+        final_dest = None
+        
+        # If it's a feature, we usually want to move the whole folder
+        if is_feature:
+            # Check if parent folder is "clean" (only has this video + maybe subs/nfo)
+            # For now, simplistic approach: Move the file itself to dest_root/[Film Name]
+            # Or if the user wants the Limbo folder moved:
+            
+            # Logic: Create folder in dest_root with same name as file stem
+            folder_name = source_path.stem
+            target_folder = dest_root / folder_name
+            os.makedirs(target_folder, exist_ok=True)
+            
+            target_file = target_folder / source_path.name
+            shutil.move(str(source_path), str(target_file))
+            final_dest = target_file
+            
+            # Attempt to cleanup empty parent in Limbo if empty
+            try:
+                os.rmdir(source_path.parent)
+            except:
+                pass # Not empty
+                
+        else:
+            # Extras -> dest_root/Extras/Filename.mkv (structure depends on user pref, but based on existing logic)
+            # The existing logic in process_single_file already renamed it into an "extras" folder presumably?
+            # Actually process_single_file just renames in place.
+            
+            # If we are just moving the file:
+            target_file = dest_root / source_path.name
+            shutil.move(str(source_path), str(target_file))
+            final_dest = target_file
+            
+        return str(final_dest)
+    except Exception as e:
+        logger.error(f"❌ Move Failed: {e}")
+        return None
 
 # --- CORE LOGIC ---
 
@@ -422,8 +475,29 @@ def process_single_file(file_path, config, client, worker_id, status_callback, s
 
                     new_full_path = extras_dir / clean_name
                     
-                    # Collision
                     if new_full_path.exists() and new_full_path != file_path:
+                        # SMART RETRY LOGIC
+                        logs.append(f"   ⚠️ Collision detected: {new_full_path.name}")
+                        set_status("Collision... Retrying AI")
+                        
+                        retry_msg = f" The filename '{clean_name}' already exists in the destination folder. Please provide a DIFFERENT, valid title."
+                        # Call AI again with context
+                        new_name_2, usage_2, cost_2 = get_ai_filename(client, temp_preview, parent_folder, config, is_feature, retry_context=retry_msg)
+                        
+                        # Accumulate costs
+                        if usage_2:
+                            tokens += usage_2.total_tokens
+                        cost += cost_2
+                        
+                        if new_name_2:
+                            clean_name_2 = safe_filename(new_name_2)
+                            if not clean_name_2.lower().endswith(file_path.suffix.lower()):
+                                clean_name_2 += file_path.suffix
+                            new_full_path = extras_dir / clean_name_2
+                            
+                            logs.append(f"   🔄 Retry Suggestion: {clean_name_2}")
+                        
+                        # Fallback to numbering if still exists
                         counter = 1
                         base = new_full_path.stem
                         ext = new_full_path.suffix

@@ -1,0 +1,7 @@
+openai
+rich
+tqdm
+fastapi
+uvicorn
+pydantic
+python-multipart
