@@ -53,7 +53,8 @@ We will create a specific workflow in n8n.
   ```json
   {
     "path": "{{ $json.path.replace('/data/', '/data/') }}",
-    "destination": "/data/Films"
+    "destination": "/data/Films",
+    "api_key": "YOUR_OPENROUTER_KEY_FROM_N8N"
   }
   ```
   *(Note: Adjust path replacement if n8n mount path differs from Renamer mount path. Ideally both mount `/mnt/Pool/Media` to `/data`)*

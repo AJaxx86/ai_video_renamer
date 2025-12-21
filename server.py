@@ -25,6 +25,7 @@ logger = logging.getLogger("server")
 class RenameRequest(BaseModel):
     path: str
     destination: Optional[str] = None # If provided, moves file here
+    api_key: Optional[str] = None # Optional override given by n8n
     delete_source_dir_if_empty: bool = True
 
 class RenameResponse(BaseModel):
@@ -82,15 +83,26 @@ def process_video(req: RenameRequest):
          raise HTTPException(status_code=400, detail="Path must be a file, not a directory.")
 
     # Call the logic
-    # process_single_file(file_path, config, client, worker_id, status_callback, stop_event)
     stop_event = threading.Event()
     
+    # Determine Client (Global or Request-Specific)
+    current_client = client
+    if req.api_key:
+        # Create a temporary client for this request
+        current_client = OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key=req.api_key,
+        )
+    
+    if not current_client:
+         raise HTTPException(status_code=500, detail="API Key not set in Config or Request.")
+
     # Dummy callback
     def noop_cb(*args): pass
     
     try:
         orig, new_p, tokens, cost, logs = smart_rename.process_single_file(
-            target_path, config, client, 0, noop_cb, stop_event
+            target_path, config, current_client, 0, noop_cb, stop_event
         )
         
         final_moved_path = None
