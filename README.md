@@ -1,72 +1,71 @@
-# 🐳 TrueNAS & n8n Integration Guide
+# 🎬 AI Video Renamer
 
-This guide explains how to deploy the AI Video Renamer as a service on TrueNAS Scale and connect it to n8n and Jellyfin.
+**A Smart, Web-Based Video Renamer for TrueNAS & Docker.**
 
-## 1. Deploying the Renamer Service
+This application scans your media "Limbo" folder, uses AI (Gemini/OpenAI via OpenRouter) to identify movies and clips, and automatically renames and moves them to your organized "Films" library.
 
-Since TrueNAS Scale uses Kubernetes (or Docker via Jailmaker/ElectricEel), the easiest way is to build this image and run it as a "Custom App".
+![Dashboard Screenshot](https://via.placeholder.com/800x400?text=Dashboard+Preview)
 
-### Option A: Automatic Updates (GitHub Actions)
-1. Commit and push the `.github/workflows/docker-publish.yml` file to your GitHub repository.
-2. GitHub will automatically build the image and publish it to `ghcr.io/yourusername/reponame:latest`.
-3. In TrueNAS Scale:
-   - **Image Repository**: `ghcr.io/yourusername/ai_video_renamer`
-   - **Image Tag**: `latest`
-   - **Image Pull Policy**: `Always`
-4. To update: Just click the "Pull Image" or "Update" button in TrueNAS Apps when you push new code!
+## ✨ Features
+-   **Web Interface**: Modern, Dark Mode UI (Vue 3) for easy management.
+-   **Smart Detection**: Identifies Main Features vs. Extras/Deleted Scenes.
+-   **Bulk Scanning**: Scans folders recursively, checks video duration.
+-   **Review & Apply**: See AI suggestions and costs before applying changes.
+-   **Separation of Duties**:
+    -   **Limbo Folder**: Where you dump chaotic downloads.
+    -   **Films Folder**: Where clean, organized features are moved.
+-   **TrueNAS / Docker Ready**: Lightweight container (python-slim).
 
-### Option B: Manual Build
-1. Build the image on your computer:
-   ```bash
-   docker build -t ai-renamer:latest .
-   ```
+## 🚀 Deployment (TrueNAS Scale / Docker)
 
-### Option B: Run on TrueNAS (Custom App)
-1. Go to **Apps** -> **Discover Apps** -> **Custom App**.
-2. **Application Name**: `ai-renamer`
-3. **Image Repository**: `yourusername/ai-renamer` (or build locally if you know how).
-4. **Environment Variables**:
-   - `OPENROUTER_API_KEY`: `your_key_here`
-5. **Storage**:
-   - **Host Path Config**:
-     - **Host Path**: `/mnt/Pool/Media` (The root where 'Limbo' and 'Films' live).
-     - **Mount Path**: `/data`
-6. **Network**:
-   - Port Forwarding: Container Port `8000` -> Node Port `9000` (or usage choice).
+### 1. Build or Pull
+Currently, you can build the image locally or use the GitHub Action if configured.
+```bash
+docker build -t ai-video-renamer .
+```
 
-## 2. Setting up n8n Workflow
+### 2. Run Container
+You need to map two volumes:
+-   `/data`: The parent folder containing your media (Limbo and Films).
+-   `/app/config.json`: (Optional) Persistence for settings.
 
-We will create a specific workflow in n8n.
+```bash
+docker run -d \
+  -p 8000:8000 \
+  -v /path/to/my/media:/data \
+  --name ai-renamer \
+  ai-video-renamer
+```
 
-### Trigger: Local File Trigger (Poll)
-*Note: Since n8n is also a container, it needs access to the "Limbo" folder to detect files.*
-- **Node**: **Local File Trigger**
-- **Trigger**: On all events (or added).
-- **Path to Watch**: `/data/Limbo/**` (Ensure n8n has `/data` mapped to `/mnt/Pool/Media`)
-- **Options**: Ignore dotfiles.
+#### Environment Variables
+-   `OPENROUTER_API_KEY`: (Optional) Can be set in Web UI settings instead.
 
-### Action: HTTP Request (Call Renamer)
-- **Method**: POST
-- **URL**: `http://192.168.x.x:9000/process` (IP of TrueNAS and port of Renamer)
-- **Body Content**: JSON
-- **JSON**:
-  ```json
-  {
-    "path": "{{ $json.path.replace('/data/', '/data/') }}",
-    "destination": "/data/Films",
-    "api_key": "YOUR_OPENROUTER_KEY_FROM_N8N"
-  }
-  ```
-  *(Note: Adjust path replacement if n8n mount path differs from Renamer mount path. Ideally both mount `/mnt/Pool/Media` to `/data`)*
+### 3. TrueNAS Custom App Configuration
+-   **Image**: `ghcr.io/yourusername/ai_video_renamer:latest`
+-   **Port Forwarding**: `8000` (Container) -> `9000` (Node Port or Traefik)
+-   **Storage**:
+    -   Mount your Media Dataset (e.g., `/mnt/pool/Media`) to `/data`.
 
-### Action: Jellyfin Scan (Optional)
-- **Node**: HTTP Request
-- **Method**: POST
-- **URL**: `http://jellyfin-ip:8096/Library/Refresh`
-- **Headers**:
-  - `X-MediaBrowser-Token`: `YOUR_JELLYFIN_API_KEY`
+## ⚙️ Configuration
+Access the Web UI at `http://your-ip:8000`. Go to **Settings**:
 
-## 3. Testing
-1. Upload a movie folder to `Limbo`.
-2. Watch n8n executions.
-3. Check `Films` folder for the result.
+1.  **Limbo Folder**: The source folder to scan (e.g., `/data/Downloads/Completed`).
+2.  **Films Folder**: The destination for Main Features (e.g., `/data/Movies`).
+    -   *If left empty, files are renamed in-place.*
+    -   *Extras/Clips are always renamed in a subfolder `extras/` relative to the file, unless logic changes.*
+3.  **API Key**: Your OpenRouter API Key.
+4.  **Workers**: Number of parallel threads for scanning.
+
+## 🛠️ Development
+To run locally without Docker:
+```bash
+pip install -r requirements.txt
+python -m uvicorn server:app --reload
+```
+Open `http://localhost:8000`.
+
+## 🤖 API Endpoints
+The backend is a FastAPI app exposing:
+-   `GET /api/scan/status`: Current progress.
+-   `POST /api/scan/start`: Trigger background scan.
+-   `POST /api/rename/apply`: Apply selected changes.
