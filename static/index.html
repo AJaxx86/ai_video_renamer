@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Video Renamer</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- Vue 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="app" v-cloak>
+        <header class="app-header">
+            <div class="logo">
+                <span class="icon">🎬</span> AI Video Renamer
+            </div>
+            <div class="header-controls">
+                <button @click="currentView = 'dashboard'" :class="{ active: currentView === 'dashboard' }">Dashboard</button>
+                <button @click="currentView = 'settings'" :class="{ active: currentView === 'settings' }">Settings</button>
+            </div>
+        </header>
+
+        <main class="app-content">
+            <!-- SETTINGS VIEW -->
+            <section v-if="currentView === 'settings'" class="view-settings">
+                <div class="card">
+                    <h2>Configuration</h2>
+                    <div class="form-group">
+                        <label>Target Directory</label>
+                        <input type="text" v-model="config.directory" placeholder="/mnt/movies">
+                        <small>Path inside the container (e.g. /data/media)</small>
+                    </div>
+                    <div class="form-group">
+                        <label>OpenRouter API Key</label>
+                        <input type="password" v-model="config.api_key" placeholder="sk-or-...">
+                    </div>
+                    <div class="form-group">
+                        <label>AI Model</label>
+                        <input type="text" v-model="config.model" placeholder="google/gemini-2.0-flash-exp">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Min Movie Length (min)</label>
+                            <input type="number" v-model.number="config.min_movie_length">
+                        </div>
+                        <div class="form-group">
+                            <label>Folder Limit (0 = unlim)</label>
+                            <input type="number" v-model.number="config.limit">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label>Workers</label>
+                        <input type="range" v-model.number="config.workers" min="1" max="10">
+                        <span>{{ config.workers }}</span>
+                    </div>
+                    <div class="actions">
+                        <button class="btn-primary" @click="saveConfig" :disabled="saving">
+                            {{ saving ? 'Saving...' : 'Save Configuration' }}
+                        </button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- DASHBOARD VIEW -->
+            <section v-else class="view-dashboard">
+                <!-- STATUS BAR -->
+                <div class="status-bar" :class="{ scanning: scanStatus.is_scanning }">
+                    <div class="status-info">
+                        <div class="stat">
+                            <span class="label">Status</span>
+                            <span class="value">{{ scanStatus.state }}</span>
+                        </div>
+                        <div class="stat">
+                            <span class="label">Progress</span>
+                            <span class="value">
+                                <div class="progress-bar">
+                                    <div class="fill" :style="{ width: scanStatus.formatted_progress }"></div>
+                                </div>
+                                {{ scanStatus.formatted_progress }} ({{ scanStatus.processed_files }} / {{ scanStatus.total_files || '?' }})
+                            </span>
+                        </div>
+                        <div class="stat">
+                            <span class="label">Est. Cost</span>
+                            <span class="value">${{ scanStatus.total_cost.toFixed(4) }}</span>
+                        </div>
+                    </div>
+                    <div class="status-actions">
+                        <button v-if="!scanStatus.is_scanning" class="btn-primary" @click="startScan">Start Scan</button>
+                        <button v-else class="btn-danger" @click="stopScan">Stop Scan</button>
+                    </div>
+                </div>
+
+                <!-- RESULTS TABLE -->
+                <div class="results-area">
+                    <div class="results-header">
+                        <h3>Scan Results</h3>
+                        <div class="batch-actions" v-if="results.length > 0">
+                            <button @click="applySelected" class="btn-success" :disabled="selectedCount === 0 || applying">
+                                {{ applying ? 'Applying...' : `Apply Selected (${selectedCount})` }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th width="40"><input type="checkbox" @change="toggleAll" :checked="allSelected"></th>
+                                    <th>Parent Folder</th>
+                                    <th>Original File</th>
+                                    <th>New Filename (Suggestion)</th>
+                                    <th>Type</th>
+                                    <th>Cost</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr v-for="item in results" :key="item.original_path" :class="{ 'status-applied': item.applied }">
+                                    <td>
+                                        <input type="checkbox" v-model="item.selected" :disabled="item.applied">
+                                    </td>
+                                    <td class="folder">{{ item.parent_folder }}</td>
+                                    <td class="file-orig" :title="item.original_filename">{{ item.original_filename }}</td>
+                                    <td class="file-new">
+                                        <span v-if="item.new_filename">{{ item.new_filename }}</span>
+                                        <span v-else class="text-muted">-</span>
+                                    </td>
+                                    <td>
+                                        <span class="badge" :class="item.is_feature ? 'badge-feature' : 'badge-extra'">
+                                            {{ item.is_feature ? 'Feature' : 'Extra' }}
+                                        </span>
+                                    </td>
+                                    <td class="mono">${{ (item.cost || 0).toFixed(5) }}</td>
+                                    <td>
+                                        <span v-if="item.applied" class="tag-success">Applied</span>
+                                        <span v-else-if="item.error" class="tag-error" :title="item.error">Error</span>
+                                        <span v-else class="tag-pending">Pending</span>
+                                    </td>
+                                </tr>
+                                <tr v-if="results.length === 0">
+                                    <td colspan="7" class="empty-state">
+                                        No files scanned yet. Check settings and click Start Scan.
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </main>
+        
+        <!-- TOAST / NOTIFICATIONS -->
+        <div class="toast-container">
+             <div v-for="toast in toasts" :key="toast.id" class="toast" :class="toast.type">
+                {{ toast.message }}
+             </div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

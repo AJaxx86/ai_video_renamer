@@ -15,6 +15,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY smart_rename.py .
 COPY config.json .
 COPY server.py .
+COPY static static/
 
 # Create directories for data (volumes to be mounted)
 RUN mkdir -p /data
