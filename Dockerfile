@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
 COPY smart_rename.py .
-COPY config.json .
+
 COPY server.py .
 COPY static static/
 
