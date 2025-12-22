@@ -46,6 +46,14 @@ docker run -d \
 -   **Storage**:
     -   Mount your Media Dataset (e.g., `/mnt/pool/Media`) to `/data`.
 
+### 4. Updating the App
+If you are using the `latest` tag, TrueNAS won't automatically detect updates. To force an update:
+1.  **Stop** the application.
+2.  **Edit** the App details.
+3.  Ensure **Image Pull Policy** is set to `Always`.
+4.  **Save** (This triggers a fresh pull of the image).
+5.  **Start** the application.
+
 ## ⚙️ Configuration
 Access the Web UI at `http://your-ip:8000`. Go to **Settings**:
 
