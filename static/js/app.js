@@ -13,6 +13,7 @@ createApp({
                 workers: 3,
                 features_dir: ''
             },
+            version: '0.0.0',
             saving: false,
             scanStatus: {
                 is_scanning: false,
@@ -40,6 +41,10 @@ createApp({
             try {
                 const res = await fetch('/api/config');
                 const data = await res.json();
+                if (data.version) {
+                    this.version = data.version;
+                    delete data.version;
+                }
                 this.config = data;
             } catch (e) {
                 this.showToast('Failed to load config', 'error');

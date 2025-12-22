@@ -26,6 +26,8 @@ except ImportError as e:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("server")
 
+APP_VERSION = "0.1.0"
+
 app = FastAPI(title="AI Video Renamer Web")
 
 # CORS for local dev
@@ -349,7 +351,8 @@ def get_config():
         "min_movie_length": c.min_movie_length,
         "limit": c.limit,
         "workers": c.workers,
-        "features_dir": c.features_dir
+        "features_dir": c.features_dir,
+        "version": APP_VERSION
     }
 
 @app.post("/api/config")
@@ -431,6 +434,4 @@ def apply_renames(req: ApplyRequest):
     return {"results": results}
 
 
-# --- FIXING THE MODEL DEFINITION IN PLACE ---
-# Since I can't edit the class above easily in this string, I will redefine the class or logic slightly before writing.
-# actually I will just output the CORRECT code in the write_to_file call below.
+
