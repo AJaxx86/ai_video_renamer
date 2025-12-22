@@ -414,55 +414,57 @@ def process_single_file(file_path, config, client, worker_id, status_callback, s
         cost = 0.0
         tokens = 0
 
+        renamed_path = None
+        usage = None
+        cost = 0.0
+        tokens = 0
+        use_ai = False
+        
+        # 1. Determine if we can use simple naming (MAIN FEATURE)
         if is_feature:
-            set_status("Processing Feature...")
             logs.append("   📂 Using Folder Name for Main Feature...")
             new_name = parent_folder
             clean_name = safe_filename(new_name)
             if not clean_name.lower().endswith(file_path.suffix.lower()):
                 clean_name += file_path.suffix
             
-            # Determine destination root
+            # Determine destination root for Feature
             if config.features_dir and os.path.exists(config.features_dir):
                 target_root = Path(config.features_dir)
-                # Structure: [Features]/[MovieName]/[MovieName].mkv
-                # Ensure parent folder exists
                 dest_folder = target_root / safe_filename(new_name)
-                # dest_folder.mkdir(parents=True, exist_ok=True) # created at apply time or suggestion time?
-                # Suggestion time we just form path. Apply time we mkdir.
-                new_full_path = dest_folder / clean_name
+                feature_candidate_path = dest_folder / clean_name
             else:
-                # In-place (Limbo)
-                new_full_path = file_path.parent / clean_name
+                feature_candidate_path = file_path.parent / clean_name
             
-            # Collision
-            if new_full_path.exists() and new_full_path != file_path:
-                counter = 1
-                base = new_full_path.stem
-                ext = new_full_path.suffix
-                while new_full_path.exists():
-                     new_full_path = new_full_path.parent / f"{base} ({counter}){ext}"
-                     counter += 1
-
-            logs.append(f"   💡 Suggestion: {new_full_path}")
-            renamed_path = str(new_full_path)
-            set_status("Done (Feature)")
-        
+            # Check Collision
+            if feature_candidate_path.exists() and feature_candidate_path != file_path:
+                logs.append(f"   ⚠️ Collision detected: {feature_candidate_path.name}")
+                logs.append("   🤖 Switching to AI for resolution...")
+                use_ai = True
+            else:
+                logs.append(f"   💡 Suggestion: {feature_candidate_path}")
+                renamed_path = str(feature_candidate_path)
+                set_status("Done (Feature)")
         else:
-            # Extras -> Ask AI
+            # Extras always use AI
+            use_ai = True
+
+        # 2. AI Path (if needed)
+        if use_ai:
             check_cancel()
             set_status("Generating Clip...")
             
-            # We pass down check_cancel logic roughly by checking before long ops?
-            # create_summary_clip uses generic subprocess, hard to interrupt cleanly without process kill
-            # but we check before we start it.
             if create_summary_clip(str(file_path), temp_preview, duration, config.duration):
                 check_cancel()
-                
                 set_status("Asking AI...")
                 logs.append("   🤖 Asking AI...")
-                # Similar here, network call might block, but we check right before
-                new_name, usage_obj, cost_val = get_ai_filename(client, temp_preview, parent_folder, config, is_feature)
+                
+                # Context for AI if it was a collision fallback
+                retry_ctxt = None
+                if is_feature:
+                     retry_ctxt = f"The default name '{parent_folder}' was taken. Provide a distinct title."
+
+                new_name, usage_obj, cost_val = get_ai_filename(client, temp_preview, parent_folder, config, is_feature, retry_context=retry_ctxt)
                 
                 check_cancel()
                 set_status("Processing Response...")
@@ -472,52 +474,45 @@ def process_single_file(file_path, config, client, worker_id, status_callback, s
                     tokens = usage_obj.total_tokens
                     logs.append(f"   📊 Usage: {tokens} tokens (In: {usage_obj.prompt_tokens}, Out: {usage_obj.completion_tokens})")
                 
-                if cost > 0:
-                    logs.append(f"   💰 Cost: ${cost:.6f}")
-                elif cost == 0 and usage_obj:
-                    logs.append(f"   💰 Cost: Not Reported (likely free tier)")
+                if cost > 0: logs.append(f"   💰 Cost: ${cost:.6f}")
+                elif cost == 0 and usage_obj: logs.append(f"   💰 Cost: Not Reported (likely free tier)")
 
                 if new_name:
                     clean_name = safe_filename(new_name)
                     if not clean_name.lower().endswith(file_path.suffix.lower()):
                         clean_name += file_path.suffix
                     
-                    if file_path.parent.name.lower() == "extras":
-                        extras_dir = file_path.parent
+                    # Determine Destination for AI Result
+                    if is_feature:
+                        # It is a feature, but user asked for AI naming (likely due to collision)
+                        # We still want to respect the Feature destination structure
+                        if config.features_dir and os.path.exists(config.features_dir):
+                             # Note: If AI gives a new name, do we use that as the folder name too?
+                             # Standard Logic: [FilmName]/[FilmName].mkv
+                             # If AI returns "Movie II", we probably want "Movie II/Movie II.mkv"
+                             target_root = Path(config.features_dir)
+                             new_stem = Path(clean_name).stem
+                             dest_folder = target_root / safe_filename(new_stem)
+                             new_full_path = dest_folder / clean_name
+                        else:
+                             new_full_path = file_path.parent / clean_name
                     else:
-                        extras_dir = file_path.parent / "extras"
-
-                    new_full_path = extras_dir / clean_name
+                        # Extra
+                        if file_path.parent.name.lower() == "extras":
+                            extras_dir = file_path.parent
+                        else:
+                            extras_dir = file_path.parent / "extras"
+                        new_full_path = extras_dir / clean_name
                     
+                    # Check Collision AGAIN for AI result (and auto-increment)
                     if new_full_path.exists() and new_full_path != file_path:
-                        # SMART RETRY LOGIC
-                        logs.append(f"   ⚠️ Collision detected: {new_full_path.name}")
-                        set_status("Collision... Retrying AI")
-                        
-                        retry_msg = f" The filename '{clean_name}' already exists in the destination folder. Please provide a DIFFERENT, valid title."
-                        # Call AI again with context
-                        new_name_2, usage_2, cost_2 = get_ai_filename(client, temp_preview, parent_folder, config, is_feature, retry_context=retry_msg)
-                        
-                        # Accumulate costs
-                        if usage_2:
-                            tokens += usage_2.total_tokens
-                        cost += cost_2
-                        
-                        if new_name_2:
-                            clean_name_2 = safe_filename(new_name_2)
-                            if not clean_name_2.lower().endswith(file_path.suffix.lower()):
-                                clean_name_2 += file_path.suffix
-                            new_full_path = extras_dir / clean_name_2
-                            
-                            logs.append(f"   🔄 Retry Suggestion: {clean_name_2}")
-                        
-                        # Fallback to numbering if still exists
                         counter = 1
                         base = new_full_path.stem
                         ext = new_full_path.suffix
                         while new_full_path.exists():
                             new_full_path = new_full_path.parent / f"{base} ({counter}){ext}"
                             counter += 1
+                        logs.append(f"   ⚠️ Collision on AI name, increments used: {new_full_path.name}")
 
                     logs.append(f"   💡 Suggestion: {new_full_path}")
                     renamed_path = str(new_full_path)
